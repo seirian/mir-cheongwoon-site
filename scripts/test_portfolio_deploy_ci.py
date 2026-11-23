@@ -112,6 +112,15 @@ class PortfolioSafetyTests(unittest.TestCase):
         with self.assertRaises(shared.Stop):
             release_files(SHA, {"index.html": original})
 
+    def test_portfolio_root_router_does_not_capture_review_or_personal_subpaths(self):
+        # The root portfolio release must not intercept an isolated review
+        # preview, a separate app, or MIR's host-scoped bridge.
+        block = make_block(SHA, RID)
+        self.assertNotIn(b"_portfolio_previews", block)
+        self.assertNotIn(b"RewriteRule ^(.*)$", block)
+        self.assertNotIn(b"RewriteRule ^(?:side|mir|gallery)", block)
+        self.assertEqual(block.count(b"RewriteRule ^"), 2)
+
     def test_versioned_avatar_is_scoped_to_v4_release(self):
         original = (b'<head><link href="/assets/site.css"><link href="/assets/favicon.svg">'
                     b'<script src="/assets/site.js"></script></head>'
