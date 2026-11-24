@@ -121,6 +121,18 @@ class PortfolioSafetyTests(unittest.TestCase):
         self.assertNotIn(b"RewriteRule ^(?:side|mir|gallery)", block)
         self.assertEqual(block.count(b"RewriteRule ^"), 2)
 
+    def test_portfolio_replacement_preserves_unrelated_host_rules_byte_for_byte(self):
+        before = (BRIDGE + b"# OTHERS BEFORE\\n"
+                  + make_block(SHA, RID)
+                  + b"# REVIEW AND SUBDOMAIN RULES AFTER\\n")
+        changed = apply_portfolio_block(
+            before, make_block("1" * 40, "1" * 12)
+        )
+        self.assertTrue(changed.startswith(BRIDGE + b"# OTHERS BEFORE\\n"))
+        self.assertTrue(changed.endswith(b"# REVIEW AND SUBDOMAIN RULES AFTER\\n"))
+        self.assertEqual(changed.count(BEGIN), 1)
+        self.assertEqual(changed.count(END), 1)
+
     def test_versioned_avatar_is_scoped_to_v4_release(self):
         original = (b'<head><link href="/assets/site.css"><link href="/assets/favicon.svg">'
                     b'<script src="/assets/site.js"></script></head>'
