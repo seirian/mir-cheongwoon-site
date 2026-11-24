@@ -38,6 +38,22 @@ ALLOWED = {
     "robots.txt",
     "sitemap.xml",
 }
+SIMPLE_PAGE = "simple/index.html"
+SIMPLE_ROUTE = "/simple/"
+SIMPLE_LINK = b'href="/simple/">'
+SIMPLE_REFERENCES = {
+    "assets/simple.css",
+    "assets/simple.js",
+    "assets/favicon.svg",
+    "assets/avatar-yeop.webp",
+    "assets/mir.png",
+    "assets/isegye-idol.svg",
+    "assets/subradar.svg",
+}
+SIMPLE_IMAGE = "assets/simple-profile.jpg"
+SIMPLE_FILES = (SIMPLE_REFERENCES - ALLOWED) | {
+    SIMPLE_PAGE, SIMPLE_IMAGE, "assets/portfolio-sans.woff2", "assets/font-license.txt",
+}
 
 
 def stop(message):
@@ -71,14 +87,18 @@ def read_source():
             continue
         rel = entry.relative_to(site).as_posix()
         observed.add(rel)
-        if rel not in ALLOWED or not entry.is_file() or entry.stat().st_size > 180_000:
+        if rel not in ALLOWED | SIMPLE_FILES or not entry.is_file() or entry.stat().st_size > 180_000:
             stop("Unexpected portfolio source file: " + rel)
         files[rel] = entry.read_bytes()
     allowed_without_social = ALLOWED - {"assets/og-portfolio.jpg"}
     legacy_allowed = allowed_without_social - {"assets/avatar-yeop.webp"}
-    if observed not in (ALLOWED, allowed_without_social, legacy_allowed):
+    if observed not in (ALLOWED, ALLOWED | SIMPLE_FILES, allowed_without_social, legacy_allowed):
         stop("File manifest does not match allowlist")
     html = files["index.html"]
+    if (SIMPLE_LINK in html) != (SIMPLE_PAGE in files):
+        stop("The simplified view and home link must be published together")
+    if SIMPLE_PAGE in files:
+        validate_simple(files)
     if not any(marker in html for marker in (
         b'data-site="yeop-portfolio-v1"',
         b'data-site="yeop-portfolio-v2"',
@@ -133,7 +153,7 @@ def read_source():
         if not files["assets/avatar-yeop.webp"].startswith(b"RIFF"):
             stop("Actual Notion portrait is not a WEBP image")
         if b'property="og:image"' in html:
-            if observed != ALLOWED:
+            if not ALLOWED.issubset(observed):
                 stop("Portfolio sharing metadata requires a durable JPEG asset")
             if html.count(b'property="og:image"') != 1:
                 stop("There must be exactly one OG primary image")
@@ -159,6 +179,33 @@ def read_source():
     return sha, files
 
 
+def social_image_url(rid, path):
+    return PERSONAL_ORIGIN + "/_portfolio_releases/" + rid + "/" + path
+
+
+def validate_simple(files):
+    html = files[SIMPLE_PAGE]
+    if not all(marker in html for marker in (
+        b'data-site="yeop-portfolio-simple"',
+        b'<h1 id="name">Yeop</h1>',
+        b'href="/">',
+        b'<link rel="canonical" href="https://yeop.net/simple/">',
+    )) or html.count(b'class="project-row"') != 12:
+        stop("Simplified portfolio content or switching link is incomplete")
+    if any(marker in html for marker in (b"chatgpt.site/assets/", b"noindex", b"1984. 09. 25", "남부순환로".encode())):
+        stop("Simplified portfolio contains private-preview references or excluded information")
+    if html.count(b'"../assets/') != len(SIMPLE_REFERENCES):
+        stop("Unexpected simplified portfolio asset references")
+    for path in SIMPLE_REFERENCES:
+        if b'"../' + path.encode() + b'"' not in html or path not in files:
+            stop("Simplified portfolio asset missing: " + path)
+    expected_image = social_image_url("__PORTFOLIO_RELEASE__", SIMPLE_IMAGE).encode()
+    if html.count(expected_image) != 3 or html.count(b"__PORTFOLIO_RELEASE__") != 3:
+        stop("Simplified portfolio sharing references do not match")
+    if not files[SIMPLE_IMAGE].startswith(bytes.fromhex("ffd8ff")):
+        stop("Simplified portfolio profile preview is not JPEG")
+
+
 def release_files(sha, files):
     rid = sha[:12]
     patched = dict(files)
@@ -176,10 +223,19 @@ def release_files(sha, files):
     html = html.replace(b'"/assets/', b'"/_portfolio_releases/' + rid.encode() + b'/assets/')
     html = html.replace(b"</head>", b'<meta name="portfolio-release" content="' + sha.encode() + b'">\n</head>')
     patched["index.html"] = html
+    if SIMPLE_PAGE in patched:
+        simple = patched[SIMPLE_PAGE].replace(social_marker, rid.encode())
+        simple = simple.replace(b'"../assets/', b'"/_portfolio_releases/' + rid.encode() + b'/assets/')
+        patched[SIMPLE_PAGE] = simple
     return rid, patched
 
 
-def make_block(sha, rid):
+def make_block(sha, rid, *, has_simple=False):
+    simple_rule = (
+        "RewriteCond %{HTTP_HOST} ^(?:www\\.)?yeop\\.net(?::[0-9]+)?$ [NC]\n"
+        "RewriteRule ^simple/?$ _portfolio_releases/" + rid + "/" + SIMPLE_PAGE + " [L]\n"
+        if has_simple else ""
+    )
     return (
         "# PORTFOLIO-ROOT-V1 BEGIN\n"
         "# Portfolio source: seirian/seirian.github.io refs/heads/main " + sha + "\n"
@@ -188,7 +244,7 @@ def make_block(sha, rid):
         "RewriteRule ^(?:index\\.html)?$ _portfolio_releases/" + rid + "/index.html [L]\n"
         "RewriteCond %{HTTP_HOST} ^(?:www\\.)?yeop\\.net(?::[0-9]+)?$ [NC]\n"
         "RewriteRule ^(robots\\.txt|sitemap\\.xml)$ _portfolio_releases/" + rid + "/$1 [L]\n"
-        "# PORTFOLIO-ROOT-V1 END\n"
+        + simple_rule + "# PORTFOLIO-ROOT-V1 END\n"
     ).encode("utf-8")
 
 
@@ -256,12 +312,15 @@ def release_smoke(rid, files):
 
 def production_smoke(sha, rid, files):
     results = {}
-    for path, expected in [
+    routes = [
         ("/", files["index.html"]),
         ("/index.html", files["index.html"]),
         ("/robots.txt", files["robots.txt"]),
         ("/sitemap.xml", files["sitemap.xml"]),
-    ]:
+    ]
+    if SIMPLE_PAGE in files:
+        routes.append((SIMPLE_ROUTE, files[SIMPLE_PAGE]))
+    for path, expected in routes:
         code, response = get(PERSONAL_ORIGIN + path, 250_000)
         ok = code == 200 and response == expected
         results[path] = {"http": code, "passed": ok}
@@ -277,22 +336,23 @@ def production_smoke(sha, rid, files):
         if code != 200 or response != files[path]:
             stop("Live versioned asset failed: " + path)
     if "assets/og-portfolio.jpg" in files:
-        expected_og = (PERSONAL_ORIGIN + "/_portfolio_releases/" + rid
-                       + "/assets/og-portfolio.jpg")
-        if files["index.html"].count(
-            ('content="' + expected_og + '"').encode("utf-8")
-        ) != 3:
-            stop("Public OG/Twitter metadata must use a unique versioned JPEG")
-        request = urllib.request.Request(
-            expected_og, headers={"User-Agent": "YeopPortfolioDeploy/1.0"}
-        )
-        with urllib.request.urlopen(request, timeout=25) as response:
-            if response.status != 200 or response.headers.get_content_type() != "image/jpeg":
-                stop("OG JPEG is not served with HTTP 200 image/jpeg")
-        results["social_image"] = {"url": expected_og, "mime": "image/jpeg", "passed": True}
+        results["social_image"] = social_image_smoke(files["index.html"], rid, "assets/og-portfolio.jpg")
+    if SIMPLE_PAGE in files:
+        results["simple_social_image"] = social_image_smoke(files[SIMPLE_PAGE], rid, SIMPLE_IMAGE)
     if sha.encode() not in results_body_marker(files["index.html"]):
         stop("Release marker not found")
     return results
+
+
+def social_image_smoke(page, rid, image):
+    url = social_image_url(rid, image)
+    if page.count(('content="' + url + '"').encode()) != 3:
+        stop("Public OG/Twitter metadata must use a unique versioned JPEG")
+    request = urllib.request.Request(url, headers={"User-Agent": "YeopPortfolioDeploy/1.0"})
+    with urllib.request.urlopen(request, timeout=25) as response:
+        if response.status != 200 or response.headers.get_content_type() != "image/jpeg":
+            stop("OG JPEG is not served with HTTP 200 image/jpeg")
+    return {"url": url, "mime": "image/jpeg", "passed": True}
 
 
 def results_body_marker(html):
@@ -315,6 +375,8 @@ def upload_release(remote, rid, files):
         remote.mkdir(assets_dir)
     else:
         mkdir_owned(remote, assets_dir)
+    if SIMPLE_PAGE in files:
+        mkdir_owned(remote, release_dir + "/simple")
     for rel, content in sorted(files.items()):
         target = release_dir + "/" + rel
         current = remote.read(target, 200_000)
@@ -337,7 +399,7 @@ def main():
             current = remote.read(ROUTER, 900_000)
             if current is None or not bridge_valid(current):
                 stop("Shared root router is missing its MIR bridge")
-            desired = apply_portfolio_block(current, make_block(sha, rid))
+            desired = apply_portfolio_block(current, make_block(sha, rid, has_simple=SIMPLE_PAGE in staged))
             if current == desired:
                 report["phase"] = "unchanged"
                 report["personal"] = production_smoke(sha, rid, staged)

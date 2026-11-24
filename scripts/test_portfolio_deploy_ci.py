@@ -5,6 +5,8 @@ import unittest
 from portfolio_deploy_ci import (
     BEGIN,
     END,
+    SIMPLE_IMAGE,
+    SIMPLE_PAGE,
     apply_portfolio_block,
     make_block,
     release_files,
@@ -120,6 +122,32 @@ class PortfolioSafetyTests(unittest.TestCase):
         self.assertNotIn(b"RewriteRule ^(.*)$", block)
         self.assertNotIn(b"RewriteRule ^(?:side|mir|gallery)", block)
         self.assertEqual(block.count(b"RewriteRule ^"), 2)
+
+    def test_simplified_route_is_exact_and_only_enabled_with_the_new_page(self):
+        old = make_block(SHA, RID)
+        block = make_block(SHA, RID, has_simple=True)
+        self.assertNotIn(b"^simple", old)
+        self.assertEqual(block.count(b"RewriteCond %{HTTP_HOST}"), 3)
+        self.assertNotIn(b"mir\\.yeop\\.net", block)
+        expected = b"RewriteRule ^simple/?$ _portfolio_releases/" + RID.encode()
+        self.assertIn(expected + b"/simple/index.html [L]", block)
+        self.assertTrue(apply_portfolio_block(BRIDGE + old, block).startswith(BRIDGE))
+
+    def test_simplified_html_rewrites_only_its_local_assets_and_social_release(self):
+        original = b'<head><link href="/assets/site.css"><link href="/assets/favicon.svg"><script src="/assets/site.js"></script></head>'
+        simple = (
+            b'<head><link href="../assets/simple.css">'
+            b'<meta property="og:image" content="https://yeop.net/_portfolio_releases/'
+            b'__PORTFOLIO_RELEASE__/' + SIMPLE_IMAGE.encode() + b'"></head>'
+            b'<a href="/">return</a><img src="../assets/avatar-yeop.webp">'
+        )
+        _, files = release_files(SHA, {"index.html": original, SIMPLE_PAGE: simple})
+        release = b'/_portfolio_releases/' + RID.encode() + b'/assets/'
+        self.assertIn(b'href="' + release + b'simple.css"', files[SIMPLE_PAGE])
+        self.assertIn(b'src="' + release + b'avatar-yeop.webp"', files[SIMPLE_PAGE])
+        self.assertIn(b'https://yeop.net' + release + b'simple-profile.jpg', files[SIMPLE_PAGE])
+        self.assertIn(b'<a href="/">return</a>', files[SIMPLE_PAGE])
+        self.assertNotIn(b"__PORTFOLIO_RELEASE__", files[SIMPLE_PAGE])
 
     def test_portfolio_replacement_preserves_unrelated_host_rules_byte_for_byte(self):
         before = (BRIDGE + b"# OTHERS BEFORE\\n"
