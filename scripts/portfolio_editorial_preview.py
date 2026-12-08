@@ -2,7 +2,7 @@
 """Publish a single isolated editorial review of yeop.net; never touch production.
 
 The credential-owning MIR repository executes this trusted script. It reads
-ONLY the authorized preview HTML from the portfolio repository's develop
+ONLY the authorized preview HTML from the portfolio repository's review/simplified
 branch and its existing public Notion avatar. No preview-supplied code runs
 on the CI runner. There is no routing or DNS mutation.
 """
@@ -84,6 +84,10 @@ def load_release():
         raise Stop("Review must use the original portrait locally")
     if not face.startswith(b"RIFF") or not (1000 < len(face) < 100_000):
         raise Stop("Notion avatar is missing or not WebP")
+    if html.count(b'class="side-project"') != 4:
+        raise Stop("Simplified review must include four current side projects")
+    if "AGF2026 GUIDE".encode() not in html:
+        raise Stop("AGF2026 GUIDE was not synchronized")
     if b'13\xeb\x85\x84 8\xea\xb0\x9c\xec\x9b\x94' not in html or "중소기업중앙회".encode() not in html:
         raise Stop("Required Notion career evidence is missing")
     if b'src="/_portfolio_releases/' in html or b'__PORTFOLIO_RELEASE__' in html:
@@ -109,7 +113,7 @@ def main():
     report = {
         "state": "preflight",
         "preview_url": REVIEW_URL,
-        "source_branch": "develop",
+        "source_branch": "review/simplified",
         "source_sha": sha,
         "release_dir": RELEASE,
         "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()},
@@ -131,44 +135,57 @@ def main():
             for folder in (PARENT, RELEASE):
                 r.mkdir(folder, existing=True)
             report["state"] = "upload"
-            for relative, data in files.items():
-                target = RELEASE + "/" + relative
-                existing = r.read(target, 250_000)
-                if existing is None:
-                    r.new_file(target, data)
-                elif existing != data:
-                    raise Stop("Refusing to overwrite a different review file: " + relative)
-                if r.read(target, 250_000) != data:
-                    raise Stop("Review upload mismatch: " + relative)
-            report["state"] = "verify"
-            for relative, expected in files.items():
-                url = ORIGIN + "/_portfolio_previews/" + PREVIEW_NAME + "/" + relative
-                status, body, mime = get(url, 250_000)
-                expected_type = "text/html" if relative.endswith(".html") else "image/jpeg"
-                if status != 200 or body != expected or mime != expected_type:
-                    raise Stop("Review HTTP check failed for " + relative + ": " + str((status, mime)))
-                report["files"][relative] = {
-                    "sha256": hashlib.sha256(body).hexdigest(),
-                    "status": status,
-                    "mime": mime,
-                }
-            if r.read(ROOT + "/.htaccess", 900_000) != router:
-                raise Stop("Shared .htaccess was modified while deploying review")
-            new_code, new_html, _ = get(ORIGIN + "/", 260_000)
-            new_mir_code, new_mir_html, _ = get(MIR_ORIGIN + "/", 750_000)
-            if new_code != live_code or new_mir_code != mir_code:
-                raise Stop("Production host status changed after review upload")
-            live_marker = re.search(rb'portfolio-release" content="([^"]+)"', live_html)
-            new_live_marker = re.search(rb'portfolio-release" content="([^"]+)"', new_html)
-            mir_marker = re.search(rb'yeop-release" content="([^"]+)"', mir_html)
-            new_mir_marker = re.search(rb'yeop-release" content="([^"]+)"', new_mir_html)
-            if not live_marker or not new_live_marker or live_marker.group(1) != new_live_marker.group(1):
-                raise Stop("Production portfolio release changed")
-            if not mir_marker or not new_mir_marker or mir_marker.group(1) != new_mir_marker.group(1):
-                raise Stop("MIR release changed")
-            report["verified_main_release"] = live_marker.group(1).decode()
-            report["verified_mir_release"] = mir_marker.group(1).decode()
-            report["state"] = "published"
+            previous = []
+            try:
+                for relative, data in files.items():
+                    target = RELEASE + "/" + relative
+                    existing = r.read(target, 250_000)
+                    # This release path is intentionally stable for the user's
+                    # original preview URL. Its original content remains in the
+                    # immutable backup branch. Never write a missing target.
+                    if existing is None:
+                        raise Stop("Original preview file is missing: " + relative)
+                    if existing != data:
+                        r.atomic_replace(target, data, existing)
+                        previous.append((target, existing, data))
+                    if r.read(target, 250_000) != data:
+                        raise Stop("Review atomic upload mismatch: " + relative)
+                report["state"] = "verify"
+                for relative, expected in files.items():
+                    url = ORIGIN + "/_portfolio_previews/" + PREVIEW_NAME + "/" + relative
+                    status, body, mime = get(url, 250_000)
+                    expected_type = "text/html" if relative.endswith(".html") else "image/jpeg"
+                    if status != 200 or body != expected or mime != expected_type:
+                        raise Stop("Review HTTP check failed for " + relative + ": " + str((status, mime)))
+                    report["files"][relative] = {
+                        "sha256": hashlib.sha256(body).hexdigest(),
+                        "status": status,
+                        "mime": mime,
+                    }
+                if r.read(ROOT + "/.htaccess", 900_000) != router:
+                    raise Stop("Shared .htaccess was modified while deploying review")
+                new_code, new_html, _ = get(ORIGIN + "/", 260_000)
+                new_mir_code, new_mir_html, _ = get(MIR_ORIGIN + "/", 750_000)
+                if new_code != live_code or new_mir_code != mir_code:
+                    raise Stop("Production host status changed after review upload")
+                live_marker = re.search(rb'portfolio-release" content="([^"]+)"', live_html)
+                new_live_marker = re.search(rb'portfolio-release" content="([^"]+)"', new_html)
+                mir_marker = re.search(rb'yeop-release" content="([^"]+)"', mir_html)
+                new_mir_marker = re.search(rb'yeop-release" content="([^"]+)"', new_mir_html)
+                if not live_marker or not new_live_marker or live_marker.group(1) != new_live_marker.group(1):
+                    raise Stop("Production portfolio release changed")
+                if not mir_marker or not new_mir_marker or mir_marker.group(1) != new_mir_marker.group(1):
+                    raise Stop("MIR release changed")
+                report["verified_main_release"] = live_marker.group(1).decode()
+                report["verified_mir_release"] = mir_marker.group(1).decode()
+                report["state"] = "published"
+            except BaseException:
+                for target, original, expected in reversed(previous):
+                    current = r.read(target, 250_000)
+                    if current == expected:
+                        r.atomic_replace(target, original, expected)
+                report["state"] = "rolled_back"
+                raise
     except BaseException as exc:
         report["error"] = type(exc).__name__
         raise
