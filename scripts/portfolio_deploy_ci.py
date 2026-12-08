@@ -51,6 +51,7 @@ SIMPLE_REFERENCES = {
     "assets/subradar.svg",
 }
 SIMPLE_IMAGE = "assets/simple-profile.jpg"
+SIMPLE_AGF_ICON = "assets/agf-guide.png"
 SIMPLE_FILES = (SIMPLE_REFERENCES - ALLOWED) | {
     SIMPLE_PAGE, SIMPLE_IMAGE, "assets/portfolio-sans.woff2", "assets/font-license.txt",
 }
@@ -80,6 +81,8 @@ def read_source():
         stop("Missing site directory")
     observed = set()
     files = {}
+    simple_manifest = ALLOWED | SIMPLE_FILES
+    simple_with_agf = simple_manifest | {SIMPLE_AGF_ICON}
     for entry in sorted(site.rglob("*")):
         if entry.is_symlink():
             stop("Symlink in portfolio tree")
@@ -87,12 +90,12 @@ def read_source():
             continue
         rel = entry.relative_to(site).as_posix()
         observed.add(rel)
-        if rel not in ALLOWED | SIMPLE_FILES or not entry.is_file() or entry.stat().st_size > 180_000:
+        if rel not in simple_with_agf or not entry.is_file() or entry.stat().st_size > 180_000:
             stop("Unexpected portfolio source file: " + rel)
         files[rel] = entry.read_bytes()
     allowed_without_social = ALLOWED - {"assets/og-portfolio.jpg"}
     legacy_allowed = allowed_without_social - {"assets/avatar-yeop.webp"}
-    if observed not in (ALLOWED, ALLOWED | SIMPLE_FILES, allowed_without_social, legacy_allowed):
+    if observed not in (ALLOWED, simple_manifest, simple_with_agf, allowed_without_social, legacy_allowed):
         stop("File manifest does not match allowlist")
     html = files["index.html"]
     if (SIMPLE_LINK in html) != (SIMPLE_PAGE in files):
@@ -194,9 +197,14 @@ def validate_simple(files):
         stop("Simplified portfolio content or switching link is incomplete")
     if any(marker in html for marker in (b"chatgpt.site/assets/", b"noindex", b"1984. 09. 25", "남부순환로".encode())):
         stop("Simplified portfolio contains private-preview references or excluded information")
-    if html.count(b'"../assets/') != len(SIMPLE_REFERENCES):
+    references = SIMPLE_REFERENCES
+    if SIMPLE_AGF_ICON in files:
+        if not files[SIMPLE_AGF_ICON].startswith(b"\x89PNG\r\n\x1a\n"):
+            stop("The AGF icon must be a PNG")
+        references = references | {SIMPLE_AGF_ICON}
+    if html.count(b'"../assets/') != len(references):
         stop("Unexpected simplified portfolio asset references")
-    for path in SIMPLE_REFERENCES:
+    for path in references:
         if b'"../' + path.encode() + b'"' not in html or path not in files:
             stop("Simplified portfolio asset missing: " + path)
     expected_image = social_image_url("__PORTFOLIO_RELEASE__", SIMPLE_IMAGE).encode()

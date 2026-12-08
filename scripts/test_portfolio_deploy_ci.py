@@ -5,12 +5,15 @@ import unittest
 from portfolio_deploy_ci import (
     BEGIN,
     END,
+    SIMPLE_AGF_ICON,
     SIMPLE_IMAGE,
     SIMPLE_PAGE,
+    SIMPLE_REFERENCES,
     apply_portfolio_block,
     make_block,
     release_files,
     shared,
+    validate_simple,
 )
 
 BRIDGE = (
@@ -148,6 +151,28 @@ class PortfolioSafetyTests(unittest.TestCase):
         self.assertIn(b'https://yeop.net' + release + b'simple-profile.jpg', files[SIMPLE_PAGE])
         self.assertIn(b'<a href="/">return</a>', files[SIMPLE_PAGE])
         self.assertNotIn(b"__PORTFOLIO_RELEASE__", files[SIMPLE_PAGE])
+
+    def test_simplified_agf_icon_must_be_referenced_and_present_together(self):
+        simple = (
+            b'<link rel="canonical" href="https://yeop.net/simple/">'
+            b'<body data-site="yeop-portfolio-simple"><h1 id="name">Yeop</h1><a href="/">home</a>'
+            + 12 * b'<li class="project-row"></li>'
+            + b''.join(b'<img src="../' + path.encode() + b'">' for path in sorted(SIMPLE_REFERENCES))
+            + 3 * b'<meta content="https://yeop.net/_portfolio_releases/__PORTFOLIO_RELEASE__/assets/simple-profile.jpg">'
+        )
+        icon = b"\x89PNG\r\n\x1a\n"
+        updated = simple + b'<img src="../assets/agf-guide.png">'
+        files = {path: b"" for path in SIMPLE_REFERENCES}
+        files[SIMPLE_IMAGE] = bytes.fromhex("ffd8ff")
+        validate_simple({**files, SIMPLE_PAGE: simple})
+        validate_simple({**files, SIMPLE_PAGE: updated, SIMPLE_AGF_ICON: icon})
+        for invalid in (
+            {SIMPLE_PAGE: simple, SIMPLE_AGF_ICON: icon},
+            {SIMPLE_PAGE: updated},
+            {SIMPLE_PAGE: updated, SIMPLE_AGF_ICON: b"not a PNG"},
+        ):
+            with self.subTest(files=invalid.keys()), self.assertRaises(shared.Stop):
+                validate_simple({**files, **invalid})
 
     def test_portfolio_replacement_preserves_unrelated_host_rules_byte_for_byte(self):
         before = (BRIDGE + b"# OTHERS BEFORE\\n"
