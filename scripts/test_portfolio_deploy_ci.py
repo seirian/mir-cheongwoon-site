@@ -161,6 +161,15 @@ class PortfolioSafetyTests(unittest.TestCase):
         self.assertEqual(changed.count(BEGIN), 1)
         self.assertEqual(changed.count(END), 1)
 
+    def test_root_rules_do_not_capture_agf_or_other_project_hosts(self):
+        # The portfolio root router may change only yeop.net pages, and must
+        # never intercept the separate AGF guide or MIR fan archive host.
+        block = make_block(SHA, RID)
+        self.assertNotIn(b"agf-2026-field-guide", block)
+        self.assertNotIn(b"mir.yeop.net", block)
+        self.assertEqual(block.count(b"RewriteCond %{HTTP_HOST}"), 2)
+        self.assertEqual(block.count(b"RewriteRule ^"), 2)
+
     def test_versioned_avatar_is_scoped_to_v4_release(self):
         original = (b'<head><link href="/assets/site.css"><link href="/assets/favicon.svg">'
                     b'<script src="/assets/site.js"></script></head>'
