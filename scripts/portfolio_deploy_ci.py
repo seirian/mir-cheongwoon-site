@@ -6,6 +6,7 @@ holds the Inour SFTP secret. It never edits MIR's files, routes or releases.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import urllib.parse
 import urllib.request
 
 import yeop_deploy_ci as shared
+from portfolio_transport import connect
 
 SOURCE_REPOSITORY = "https://github.com/seirian/seirian.github.io"
 SOURCE_ROOT = Path("portfolio-source")
@@ -280,7 +282,7 @@ def apply_portfolio_block(old, replacement):
 
 
 def get(url, max_bytes=300_000):
-    request = urllib.request.Request(url, headers={"User-Agent": "YeopPortfolioDeploy/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "YeopPortfolioDeploy/1.0", "Cache-Control": "no-cache"})
     try:
         response = urllib.request.urlopen(request, timeout=25)
     except urllib.error.HTTPError as exc:
@@ -334,15 +336,11 @@ def production_smoke(sha, rid, files):
         results[path] = {"http": code, "passed": ok}
         if not ok:
             stop("Personal-host route failed: " + path)
-    assets = ("assets/site.css", "assets/site.js", "assets/favicon.svg")
-    if "assets/avatar-yeop.webp" in files:
-        assets += ("assets/avatar-yeop.webp",)
-    if "assets/og-portfolio.jpg" in files:
-        assets += ("assets/og-portfolio.jpg",)
-    for path in assets:
+    for path in sorted(name for name in files if name.startswith("assets/")):
         code, response = get(PERSONAL_ORIGIN + "/_portfolio_releases/" + rid + "/" + path, 180_000)
         if code != 200 or response != files[path]:
             stop("Live versioned asset failed: " + path)
+        results[path] = {"http": code, "passed": True}
     if "assets/og-portfolio.jpg" in files:
         results["social_image"] = social_image_smoke(files["index.html"], rid, "assets/og-portfolio.jpg")
     if SIMPLE_PAGE in files:
@@ -356,7 +354,7 @@ def social_image_smoke(page, rid, image):
     url = social_image_url(rid, image)
     if page.count(('content="' + url + '"').encode()) != 3:
         stop("Public OG/Twitter metadata must use a unique versioned JPEG")
-    request = urllib.request.Request(url, headers={"User-Agent": "YeopPortfolioDeploy/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "YeopPortfolioDeploy/1.0", "Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=25) as response:
         if response.status != 200 or response.headers.get_content_type() != "image/jpeg":
             stop("OG JPEG is not served with HTTP 200 image/jpeg")
@@ -395,15 +393,40 @@ def upload_release(remote, rid, files):
     return release_dir
 
 
-def main():
+def live_version():
+    status, html = get(PERSONAL_ORIGIN + "/", 250_000)
+    tags = re.findall(rb'<meta name="portfolio-release" content="([^"]*)">', html)
+    if (status != 200 or html.count(b'name="portfolio-release"') != 1
+            or len(tags) != 1 or not re.fullmatch(rb"[0-9a-f]{40}", tags[0])):
+        stop("Cannot confirm the active portfolio version over HTTPS")
+    return tags[0].decode("ascii")
+
+
+def assert_tip(sha):
+    if git("ls-remote", "--exit-code", "origin", "refs/heads/main").split() != [sha, "refs/heads/main"]:
+        stop("Portfolio main moved. Wait for the next check")
+
+
+def main(*, publish=False, expected_main=None):
     sha, source = read_source()
     rid, staged = release_files(sha, source)
-    report = {"main_sha": sha, "release": rid, "source": "seirian/seirian.github.io@main", "phase": "preflight"}
+    report = {"main_sha": sha, "release": rid, "source": "seirian/seirian.github.io@main", "phase": "preflight", "ssh_attempts": 0}
     outfile = Path("portfolio_deploy_report.json")
     try:
         # Read-only smoke checks first. Never modify a broken MIR installation.
         report["mir_before"] = mir_smoke()
-        with shared.Remote() as remote, remote.lock():
+        live = report["live_before"] = live_version()
+        if live == sha:
+            report["personal"] = production_smoke(sha, rid, staged)
+            report["phase"] = "unchanged"
+            return
+        if not publish:
+            report["phase"] = "change_detected"
+            return
+        if sha != expected_main:
+            stop("Checkout does not match the inspected main commit")
+        assert_tip(sha)
+        with connect(report) as remote, remote.lock():
             current = remote.read(ROUTER, 900_000)
             if current is None or not bridge_valid(current):
                 stop("Shared root router is missing its MIR bridge")
@@ -413,11 +436,15 @@ def main():
                 report["personal"] = production_smoke(sha, rid, staged)
                 report["mir_after"] = mir_smoke()
                 return
+            expected = b"# Portfolio source: seirian/seirian.github.io refs/heads/main " + live.encode() + b"\n"
+            if current.count(expected) != 1:
+                stop("Live HTTP version and shared routing disagree")
             report["release_dir"] = upload_release(remote, rid, staged)
             report["phase"] = "staged"
             report["staging_checks"] = release_smoke(rid, staged)
             # MIR must still be healthy before changing any shared root routing.
             report["mir_pre_activation"] = mir_smoke()
+            assert_tip(sha)
             report["phase"] = "activating"
             remote.atomic_replace(ROUTER, desired, current)
             try:
@@ -436,8 +463,12 @@ def main():
         raise
     finally:
         outfile.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print("Portfolio deployment state:", report["phase"], "main:", sha[:12])
+        print("Portfolio deployment state:", report["phase"], "main:", sha[:12],
+              "SSH attempts:", report["ssh_attempts"])
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--publish", action="store_true")
+    args = parser.parse_args()
+    main(publish=args.publish, expected_main=os.environ.get("EXPECTED_MAIN"))
