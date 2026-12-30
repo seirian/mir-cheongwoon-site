@@ -14,7 +14,8 @@ permissions:
 jobs:
   regression:
     if: github.event_name != 'workflow_run'
-    runs-on: ubuntu-latest
+    # Pinned Playwright 1.57 cannot install Chromium dependencies on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       VITE_SUPABASE_URL: https://preview-fixture.supabase.co

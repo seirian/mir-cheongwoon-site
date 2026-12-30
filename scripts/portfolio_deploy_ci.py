@@ -410,7 +410,10 @@ def assert_tip(sha):
 def main(*, publish=False, expected_main=None):
     sha, source = read_source()
     rid, staged = release_files(sha, source)
-    report = {"main_sha": sha, "release": rid, "source": "seirian/seirian.github.io@main", "phase": "preflight", "ssh_attempts": 0}
+    report = {
+        "main_sha": sha, "release": rid, "source": "seirian/seirian.github.io@main",
+        "phase": "preflight", "ssh_attempts": 0,
+    }
     outfile = Path("portfolio_deploy_report.json")
     try:
         # Read-only smoke checks first. Never modify a broken MIR installation.

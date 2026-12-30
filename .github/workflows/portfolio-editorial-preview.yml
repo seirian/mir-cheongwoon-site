@@ -70,6 +70,11 @@ jobs:
         run: |
           python main-source/scripts/sync_simplified.py --main main-source/site/index.html --review portfolio-source/preview/editorial/index.html --check
       - run: python -m pip install --disable-pip-version-check --no-input pillow==11.3.0
+      - name: Verify both public branch tips used by the publisher
+        if: github.event_name == 'push'
+        run: |
+          test "$(git -C portfolio-source rev-parse HEAD)" = "$(git -C portfolio-source ls-remote --exit-code origin refs/heads/review/simplified | cut -f1)"
+          test "$(git -C main-source rev-parse HEAD)" = "$(git -C portfolio-source ls-remote --exit-code origin refs/heads/main | cut -f1)"
       - name: Compare preview HTML and portrait without SFTP
         id: check
         run: |
