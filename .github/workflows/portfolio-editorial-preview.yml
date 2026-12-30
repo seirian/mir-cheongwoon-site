@@ -2,10 +2,11 @@ name: Preview yeop.net portfolio — simplified review
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, 'feature/portfolio-*']
     paths:
       - '.github/workflows/portfolio-editorial-preview.yml'
       - 'scripts/portfolio_editorial_preview.py'
+      - 'scripts/portfolio_transport.py'
   schedule:
     - cron: '15 */6 * * *'
   workflow_dispatch:
@@ -13,22 +14,20 @@ on:
 permissions:
   contents: read
 
-# All changes on the shared Inour account must be serialized. This preview
-# never changes the production router or any MIR files.
-concurrency:
-  group: yeop-production-deploy
-  cancel-in-progress: false
-
 jobs:
-  preview:
-    if: github.repository == 'seirian/mir-cheongwoon-site' && github.ref == 'refs/heads/develop'
+  inspect:
+    name: Check simplified preview over HTTPS
+    if: github.repository == 'seirian/mir-cheongwoon-site'
+    outputs:
+      state: ${{ steps.check.outputs.state }}
+      source: ${{ steps.check.outputs.source }}
+      main: ${{ steps.check.outputs.main }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - name: Checkout trusted preview deployer from MIR develop
+      - name: Checkout preview checks
         uses: actions/checkout@v4
         with:
-          ref: develop
           persist-credentials: false
       - name: Checkout maintained simplified source
         uses: actions/checkout@v4
@@ -70,6 +69,60 @@ jobs:
       - name: Check both portfolio versions contain exactly the same shared content
         run: |
           python main-source/scripts/sync_simplified.py --main main-source/site/index.html --review portfolio-source/preview/editorial/index.html --check
+      - run: python -m pip install --disable-pip-version-check --no-input pillow==11.3.0
+      - name: Verify both public branch tips used by the publisher
+        if: github.event_name == 'push'
+        run: |
+          test "$(git -C portfolio-source rev-parse HEAD)" = "$(git -C portfolio-source ls-remote --exit-code origin refs/heads/review/simplified | cut -f1)"
+          test "$(git -C main-source rev-parse HEAD)" = "$(git -C portfolio-source ls-remote --exit-code origin refs/heads/main | cut -f1)"
+      - name: Compare preview HTML and portrait without SFTP
+        id: check
+        run: |
+          python scripts/portfolio_editorial_preview.py
+          echo "state=$(jq -er .state portfolio_preview_report.json)" >> "$GITHUB_OUTPUT"
+          echo "source=$(jq -er .source_sha portfolio_preview_report.json)" >> "$GITHUB_OUTPUT"
+          echo "main=$(git -C main-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          jq -r '"### Preview check\n- result: \(.state)\n- SSH attempts: \(.ssh_attempts)"' portfolio_preview_report.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: portfolio-preview-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: portfolio_preview_report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  preview:
+    name: Publish changed review assets only
+    needs: inspect
+    if: >-
+      github.ref == 'refs/heads/develop' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.inspect.outputs.state == 'change_detected'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: yeop-production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: seirian/seirian.github.io
+          ref: review/simplified
+          path: portfolio-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Confirm both validated tips
+        env:
+          SOURCE_SHA: ${{ needs.inspect.outputs.source }}
+          MAIN_SHA: ${{ needs.inspect.outputs.main }}
+        run: |
+          test "$(git -C portfolio-source rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C portfolio-source ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$MAIN_SHA"
       - name: Install pinned SFTP dependency
         run: python -m pip install --disable-pip-version-check --no-input paramiko==5.0.0 pillow==11.3.0
       - name: Publish review assets ONLY to isolated preview directory
@@ -77,12 +130,12 @@ jobs:
           YEOP_SFTP_PASSWORD: ${{ secrets.YEOP_SFTP_PASSWORD }}
         run: |
           test -n "$YEOP_SFTP_PASSWORD"
-          python scripts/portfolio_editorial_preview.py
+          python scripts/portfolio_editorial_preview.py --publish
       - name: Archive publication checks
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yeop-editorial-preview-${{ github.run_id }}
+          name: yeop-editorial-preview-${{ github.run_id }}-${{ github.run_attempt }}
           path: portfolio_preview_report.json
           if-no-files-found: warn
           retention-days: 30

@@ -8,6 +8,7 @@ on the CI runner. There is no routing or DNS mutation.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -16,7 +17,8 @@ import subprocess
 import urllib.error
 import urllib.request
 
-from yeop_deploy_ci import Remote, Stop
+from portfolio_transport import connect
+from yeop_deploy_ci import Stop
 
 SOURCE_ROOT = Path("portfolio-source")
 REVIEW_REL = "preview/editorial/index.html"
@@ -50,8 +52,8 @@ def get(url: str, limit: int = 250_000):
     except urllib.error.HTTPError as exc:
         response = exc
     with response:
-        if response.geturl().split("/")[2].lower() != url.split("/")[2].lower():
-            raise Stop("Review check unexpectedly changed hosts")
+        if response.geturl() != url:
+            raise Stop("Unexpected redirect while checking preview")
         body = response.read(limit + 1)
         if len(body) > limit:
             raise Stop("Review HTTP response exceeded limit")
@@ -108,7 +110,18 @@ def assert_untouched(before, after, label):
         raise Stop("Unrelated live site changed while deploying review: " + label)
 
 
-def main():
+def preview_current(files):
+    matches = True
+    for name, expected in files.items():
+        code, body, mime = get(ORIGIN + "/_portfolio_previews/" + PREVIEW_NAME + "/" + name)
+        if code != 200 or mime != ("text/html" if name == "index.html" else "image/jpeg"):
+            raise Stop("Preview baseline unavailable: " + name)
+        if body != expected:
+            matches = False
+    return matches
+
+
+def main(*, publish=False):
     sha, files = load_release()
     report = {
         "state": "preflight",
@@ -119,6 +132,7 @@ def main():
         "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()},
         "production_changes": 0,
         "mir_changes": 0,
+        "ssh_attempts": 0,
     }
     try:
         live_code, live_html, _ = get(ORIGIN + "/", 260_000)
@@ -128,7 +142,17 @@ def main():
         if mir_code != 200 or b'name="yeop-release"' not in mir_html:
             raise Stop("MIR fan archive baseline is unavailable")
 
-        with Remote() as r, r.lock():
+        if preview_current(files):
+            report["state"] = "unchanged"
+            return
+        if not publish:
+            report["state"] = "change_detected"
+            return
+        if checked_git("ls-remote", "--exit-code", "origin", "refs/heads/review/simplified").split() != [
+            sha, "refs/heads/review/simplified"
+        ]:
+            raise Stop("Preview source changed since checkout")
+        with connect(report) as r, r.lock():
             router = r.read(ROOT + "/.htaccess", 900_000)
             if not router or not router.startswith(b"# MIR-SUBDOMAIN-BRIDGE-V1"):
                 raise Stop("Original MIR host bridge not recognized")
@@ -191,9 +215,11 @@ def main():
         raise
     finally:
         REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print("Editorial portfolio preview status:", report["state"])
+        print("Editorial portfolio preview status:", report["state"], "SSH attempts:", report["ssh_attempts"])
         print("Preview URL:", REVIEW_URL)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--publish", action="store_true")
+    main(publish=parser.parse_args().publish)
